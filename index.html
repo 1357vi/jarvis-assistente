@@ -17,7 +17,6 @@ main{max-width:850px;margin:auto;padding:18px}
 .label{color:#58dfff;font-size:12px;letter-spacing:2px;margin-bottom:12px}
 #status{font-size:18px;color:#ffca65}
 button{background:#087ca5;color:white;border:0;border-radius:8px;padding:13px 17px;margin:5px;font-weight:bold}
-button:active{background:#0b4b69}
 input{width:100%;padding:13px;background:#06101e;border:1px solid #17658a;color:white;border-radius:8px;margin:7px 0}
 #log{height:180px;overflow:auto;background:#030914;padding:12px;border-radius:8px;font-size:14px;line-height:1.6}
 .small{font-size:12px;color:#85a8ba}
@@ -50,9 +49,10 @@ input{width:100%;padding:13px;background:#06101e;border:1px solid #17658a;color:
 <section class="card">
 <div class="label">COMANDOS DISPONÍVEIS</div>
 <p class="small">
-Diga JARVIS para chamar o assistente.<br>
-Depois diga: que horas são, que dia é hoje, ajuda ou anote [texto].<br>
-Também é possível dizer: ler anotações.
+Diga "Jarvis" para chamar o assistente.<br>
+Diga "Jarvis, que horas são?" ou "Jarvis, que dia é hoje?".<br>
+Diga "Ajuda", "Anote [texto]" ou "Ler anotações".<br>
+Também pode chamar o assistente com duas palmas.
 </p>
 </section>
 
@@ -70,20 +70,25 @@ Também é possível dizer: ler anotações.
 
 <script>
 const $ = id => document.getElementById(id);
-let recognition = null;
-let active = false;
-let speaking = false;
-let clapStream = null;
-let audioContext = null;
-let clapTimer = null;
-let clapCount = 0;
-let lastClap = 0;
+
+let recognition=null;
+let active=false;
+let speaking=false;
+let clapStream=null;
+let audioContext=null;
+let clapTimer=null;
+let clapCount=0;
+let lastClap=0;
+let restartTimer=null;
+let lastSpeechTime=0;
 
 function log(who,text){
-  $("log").innerHTML += "<br><b>"+who+":</b> "+
-    String(text).replace(/[&<>"']/g,c=>({
-      "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
-    }[c]));
+  const line=document.createElement("div");
+  const bold=document.createElement("b");
+  bold.textContent=who+": ";
+  line.appendChild(bold);
+  line.appendChild(document.createTextNode(text));
+  $("log").appendChild(line);
   $("log").scrollTop=$("log").scrollHeight;
 }
 
@@ -93,24 +98,32 @@ function status(text){
 
 function say(text){
   log("JARVIS",text);
+
   if(!("speechSynthesis" in window)){
-    $("diagnostic").textContent="Síntese de voz não disponível.";
+    $("diagnostic").textContent="Síntese de voz indisponível.";
     return;
   }
+
   speaking=true;
   speechSynthesis.cancel();
+
   const utterance=new SpeechSynthesisUtterance(text);
   utterance.lang="pt-BR";
   utterance.rate=1;
   utterance.pitch=0.9;
+
   utterance.onend=()=>{speaking=false};
   utterance.onerror=()=>{speaking=false};
+
   speechSynthesis.speak(utterance);
 }
 
 function notes(){
-  try{return JSON.parse(localStorage.getItem("jarvis-notes")||"[]")}
-  catch(e){return []}
+  try{
+    return JSON.parse(localStorage.getItem("jarvis-notes")||"[]");
+  }catch(e){
+    return [];
+  }
 }
 
 function updateNotes(){
@@ -120,53 +133,89 @@ function updateNotes(){
 
 function command(raw){
   const t=raw.toLowerCase().trim();
+
   if(!t)return;
 
   if(t.includes("que horas")||t==="horas"){
-    say("Agora são "+new Date().toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}));
-  }else if(t.includes("que dia")||t.includes("data de hoje")){
-    say("Hoje é "+new Date().toLocaleDateString("pt-BR",{dateStyle:"full"}));
-  }else if(t.includes("ajuda")||t.includes("comandos")){
+    say("Agora são "+new Date().toLocaleTimeString("pt-BR",{
+      hour:"2-digit",minute:"2-digit"
+    }));
+  }
+  else if(t.includes("que dia")||t.includes("data de hoje")){
+    say("Hoje é "+new Date().toLocaleDateString("pt-BR",{
+      dateStyle:"full"
+    }));
+  }
+  else if(t.includes("ajuda")||t.includes("comandos")){
     say("Posso informar a hora e a data, salvar anotações e ler suas anotações.");
-  }else if(t.startsWith("anote ")||t.startsWith("anotar ")){
+  }
+  else if(t.startsWith("anote ")||t.startsWith("anotar ")){
     const text=raw.substring(raw.indexOf(" ")+1).trim();
     const n=notes();
+
     if(text){
       n.push(text);
       localStorage.setItem("jarvis-notes",JSON.stringify(n));
       updateNotes();
       say("Anotação salva, senhor.");
     }
-  }else if(t.includes("ler anotações")||t.includes("ler anotacoes")){
+  }
+  else if(t.includes("ler anotações")||t.includes("ler anotacoes")){
     const n=notes();
     say(n.length?"Suas anotações são: "+n.join(". "):"Não existem anotações salvas.");
-  }else{
+  }
+  else if(t.includes("apagar anotações")||t.includes("apagar anotacoes")){
+    localStorage.removeItem("jarvis-notes");
+    updateNotes();
+    say("Todas as anotações foram apagadas.");
+  }
+  else{
     say("Comando recebido, senhor. Ainda não tenho inteligência artificial conectada para responder a perguntas gerais.");
   }
 }
 
 function handleSpeech(text){
   if(!text)return;
-  log("VOCÊ",text);
-  const t=text.toLowerCase();
 
-  if(t.includes("jarvis")){
-    say("Às suas ordens, senhor.");
-    return;
-  }
+  log("VOCÊ",text);
+  lastSpeechTime=Date.now();
+
+  let t=text.toLowerCase().trim();
+
   if(t.includes("parar de ouvir")){
     stopSystem();
     return;
   }
+
+  if(t.includes("jarvis")){
+    const commandText=t.replace(/\bjarvis\b/g,"").trim();
+
+    if(!commandText){
+      say("Acorda, criança. Papai chegou.");
+      return;
+    }
+
+    say("Acorda, criança. Papai chegou.");
+
+    setTimeout(()=>{
+      if(commandText)command(commandText);
+    },2200);
+
+    return;
+  }
+
   command(text);
 }
 
 function startRecognition(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+
   if(!SR){
-    $("diagnostic").textContent="Este navegador não oferece reconhecimento de voz. Tente o Chrome atualizado.";
+    $("diagnostic").textContent=
+      "Reconhecimento não disponível neste navegador. Tente Chrome atualizado.";
     return;
   }
+
   try{
     recognition=new SR();
     recognition.lang="pt-BR";
@@ -175,82 +224,119 @@ function startRecognition(){
     recognition.maxAlternatives=1;
 
     recognition.onstart=()=>{
-      $("diagnostic").textContent="Reconhecimento de voz iniciado.";
+      $("diagnostic").textContent="Microfone conectado. Reconhecimento de voz iniciado.";
     };
+
     recognition.onresult=(event)=>{
       const result=event.results[event.results.length-1];
-      if(result.isFinal&&!speaking)handleSpeech(result[0].transcript);
+
+      if(result.isFinal&&!speaking){
+        handleSpeech(result[0].transcript);
+      }
     };
+
     recognition.onerror=(event)=>{
-      $("diagnostic").textContent="Erro no reconhecimento: "+event.error;
+      $("diagnostic").textContent="Erro de reconhecimento: "+event.error;
     };
+
     recognition.onend=()=>{
       if(active){
         $("diagnostic").textContent="Reconhecimento interrompido. Tentando reiniciar...";
-        setTimeout(()=>{
-          if(active){
+
+        clearTimeout(restartTimer);
+
+        restartTimer=setTimeout(()=>{
+          if(active&&recognition){
             try{recognition.start()}catch(e){}
           }
         },1000);
       }
     };
+
     recognition.start();
+
   }catch(e){
-    $("diagnostic").textContent="Não foi possível iniciar: "+e.message;
+    $("diagnostic").textContent="Falha ao iniciar: "+e.message;
   }
 }
 
 async function startClapDetection(){
   try{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+      throw new Error("Acesso ao microfone não disponível.");
+    }
+
     clapStream=await navigator.mediaDevices.getUserMedia({audio:true});
-    audioContext=new (window.AudioContext||window.webkitAudioContext)();
+
+    const AudioCtx=window.AudioContext||window.webkitAudioContext;
+    audioContext=new AudioCtx();
+
+    if(audioContext.state==="suspended"){
+      await audioContext.resume();
+    }
+
     const source=audioContext.createMediaStreamSource(clapStream);
     const analyser=audioContext.createAnalyser();
+
     analyser.fftSize=512;
     source.connect(analyser);
+
     const data=new Uint8Array(analyser.fftSize);
 
     function detect(){
-      if(!active)return;
+      if(!active||!audioContext)return;
+
       analyser.getByteTimeDomainData(data);
+
       let sum=0;
+
       for(let i=0;i<data.length;i++){
         const v=(data[i]-128)/128;
         sum+=v*v;
       }
+
       const volume=Math.sqrt(sum/data.length);
       const now=Date.now();
 
-      if(volume>0.22&&now-lastClap>250){
+      if(volume>0.22&&now-lastClap>300){
         lastClap=now;
         clapCount++;
+
         clearTimeout(clapTimer);
+
         clapTimer=setTimeout(()=>{
           if(clapCount>=2&&!speaking){
-            say("Às suas ordens, senhor.");
+            say("Acorda, criança. Papai chegou.");
           }
+
           clapCount=0;
-        },700);
+        },800);
       }
+
       requestAnimationFrame(detect);
     }
+
     detect();
     $("diagnostic").textContent+=" Detecção experimental de palmas ativa.";
+
   }catch(e){
-    $("diagnostic").textContent="Microfone para palmas: "+e.message;
+    $("diagnostic").textContent+=" Microfone para palmas: "+e.message;
   }
 }
 
 async function startSystem(){
   if(active)return;
+
   if(!window.isSecureContext){
-    $("diagnostic").textContent="Abra o JARVIS por um endereço HTTPS.";
+    $("diagnostic").textContent="Abra o JARVIS em um endereço HTTPS.";
     return;
   }
+
   active=true;
   status("JARVIS ATIVO");
   $("detail").textContent="Aguardando a palavra JARVIS ou duas palmas.";
   log("SISTEMA","Inicializando módulos...");
+
   startRecognition();
   await startClapDetection();
 }
@@ -259,38 +345,59 @@ function stopSystem(){
   active=false;
   status("Sistemas desativados.");
   $("detail").textContent="Microfone desligado.";
+
+  clearTimeout(restartTimer);
+  clearTimeout(clapTimer);
+
   if(recognition){
     const old=recognition;
     recognition=null;
     old.onend=null;
     try{old.stop()}catch(e){}
   }
-  if(clapStream)clapStream.getTracks().forEach(track=>track.stop());
+
+  if(clapStream){
+    clapStream.getTracks().forEach(track=>track.stop());
+  }
+
   clapStream=null;
+
   if(audioContext){
     audioContext.close();
     audioContext=null;
   }
-  clearTimeout(clapTimer);
+
   clapCount=0;
-  if(speechSynthesis)speechSynthesis.cancel();
+
+  if("speechSynthesis" in window){
+    speechSynthesis.cancel();
+  }
+
+  speaking=false;
   $("diagnostic").textContent="Sistema desligado.";
 }
 
 $("start").onclick=startSystem;
 $("stop").onclick=stopSystem;
-$("test").onclick=()=>say("Sistemas de áudio funcionando. Às suas ordens, senhor.");
+
+$("test").onclick=()=>{
+  say("Sistemas de áudio funcionando. Às suas ordens, senhor.");
+};
+
 $("send").onclick=()=>{
   const value=$("cmd").value.trim();
+
   if(value){
     log("VOCÊ",value);
     command(value);
     $("cmd").value="";
   }
 };
+
 $("cmd").addEventListener("keydown",e=>{
   if(e.key==="Enter")$("send").click();
 });
+
 $("clear").onclick=()=>{
   localStorage.removeItem("jarvis-notes");
   updateNotes();
@@ -301,3 +408,4 @@ updateNotes();
 </script>
 </body>
 </html>
+
